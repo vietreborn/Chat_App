@@ -1,0 +1,168 @@
+import express from "express";
+import bcrypt from "bcrypt";
+import pkg from "pg";
+import mongoose from "mongoose";
+
+const { Pool } = pkg;
+const app = express();
+app.use(express.json());
+
+// ==========================
+// ⚙️ CẤU HÌNH DATABASES
+// ==========================
+const sql = new Pool({
+  user: "postgres",
+  password: "Vietdeptrai2003",
+  host: "localhost",
+  port: 5432,
+  database: "Sales",
+});
+
+mongoose.connect("mongodb://127.0.0.1:27017/Messenger");
+
+// ==========================
+// 💬 SCHEMA MONGO
+// ==========================
+const messageSchema = new mongoose.Schema({
+  sender: { type: String, required: true },
+  receiver: { type: String, required: true },
+  message: { type: String, required: true },
+  timestamp: { type: Date, default: Date.now },
+});
+const Message = mongoose.model("Data", messageSchema);
+
+// ==========================
+// 🧠 API ENDPOINTS
+// ==========================
+
+// 1️⃣ Đăng ký user (PostgreSQL)
+app.post("/register", async (req, res) => {
+  try {
+    const { username, password } = req.body;
+    if (!username || !password)
+      return res.status(400).json({ error: "Thiếu username hoặc password" });
+
+    const hash = await bcrypt.hash(password, 10);
+    const result = await sql.query(
+      "INSERT INTO Users (username, password_hash) VALUES ($1, $2) RETURNING id",
+      [username, hash]
+    );
+
+    res.json({ success: true, userId: result.rows[0].id });
+  } catch (err) {
+    console.error("❌ Lỗi đăng ký:", err.message);
+    if (err.code === "23505") {
+      return res.status(409).json({ error: "Tên người dùng đã tồn tại" });
+    }
+    res.status(500).json({ error: "Lỗi máy chủ" });
+  }
+});
+
+// 2️⃣ Đăng nhập user
+app.post("/login", async (req, res) => {
+  try {
+    const { username, password } = req.body;
+    if (!username || !password)
+      return res.status(400).json({ error: "Thiếu username hoặc password" });
+
+    const result = await sql.query("SELECT * FROM Users WHERE username = $1", [
+      username,
+    ]);
+    if (result.rows.length === 0)
+      return res.status(404).json({ error: "User không tồn tại" });
+
+    const user = result.rows[0];
+    const isMatch = await bcrypt.compare(password, user.password_hash);
+    if (!isMatch)
+      return res.status(401).json({ error: "Sai mật khẩu" });
+
+    res.json({ success: true, message: "Đăng nhập thành công", userId: user.id });
+  } catch (err) {
+    console.error("❌ Lỗi đăng nhập:", err.message);
+    res.status(500).json({ error: "Lỗi máy chủ" });
+  }
+});
+
+// 3️⃣ Gửi tin nhắn (MongoDB) — kiểm tra user tồn tại
+app.post("/send", async (req, res) => {
+  try {
+    const { sender, receiver, message } = req.body;
+    if (!sender || !receiver || !message)
+      return res.status(400).json({ error: "Thiếu thông tin tin nhắn" });
+
+    // Kiểm tra người gửi & người nhận có tồn tại trong PostgreSQL không
+    const checkSender = await sql.query("SELECT * FROM Users WHERE username = $1", [sender]);
+    const checkReceiver = await sql.query("SELECT * FROM Users WHERE username = $1", [receiver]);
+    if (checkSender.rows.length === 0 || checkReceiver.rows.length === 0)
+      return res.status(404).json({ error: "Người gửi hoặc người nhận không tồn tại" });
+
+    const newMsg = new Message({ sender, receiver, message });
+    await newMsg.save();
+
+    res.json({ success: true, message: "Tin nhắn đã gửi thành công!" });
+  } catch (err) {
+    console.error("❌ Lỗi gửi tin:", err.message);
+    res.status(500).json({ error: "Lỗi máy chủ" });
+  }
+});
+
+// 4️⃣ Lấy toàn bộ tin nhắn giữa 2 user
+app.get("/messages/:userA/:userB", async (req, res) => {
+  try {
+    const { userA, userB } = req.params;
+    const msgs = await Message.find({
+      $or: [
+        { sender: userA, receiver: userB },
+        { sender: userB, receiver: userA },
+      ],
+    }).sort({ timestamp: 1 });
+    res.json(msgs);
+  } catch (err) {
+    console.error("❌ Lỗi lấy tin:", err.message);
+    res.status(500).json({ error: "Lỗi máy chủ" });
+  }
+});
+
+// 5️⃣ Thống kê user gửi nhiều tin nhất
+app.get("/top-sender", async (req, res) => {
+  try {
+    const result = await Message.aggregate([
+      { $group: { _id: "$sender", total: { $sum: 1 } } },
+      { $sort: { total: -1 } },
+      { $limit: 1 },
+    ]);
+    res.json(result[0] || { message: "Chưa có dữ liệu" });
+  } catch (err) {
+    console.error("❌ Lỗi thống kê:", err.message);
+    res.status(500).json({ error: "Lỗi máy chủ" });
+  }
+});
+
+// ==========================
+// 🧩 KIỂM TRA KẾT NỐI DATABASE
+// ==========================
+sql.connect()
+  .then(() => console.log("✅ PostgreSQL kết nối thành công"))
+  .catch((err) => console.error("❌ PostgreSQL lỗi:", err.message));
+
+mongoose.connection.on("connected", () =>
+  console.log("✅ MongoDB kết nối thành công")
+);
+mongoose.connection.on("error", (err) =>
+  console.error("❌ MongoDB lỗi:", err.message)
+);
+
+// ==========================
+// 🌐 KIỂM TRA SERVER
+// ==========================
+app.get("/", (req, res) => {
+  res.send("🚀 Server đang chạy! Sử dụng Postman để test các API.");
+});
+
+// ==========================
+// 🚀 KHỞI ĐỘNG SERVER
+// ==========================
+const PORT = 3000;
+app.listen(PORT, () =>
+  console.log(`🚀 Server chạy tại http://localhost:${PORT}`)
+);

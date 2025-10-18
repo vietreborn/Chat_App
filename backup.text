@@ -1,0 +1,102 @@
+import express from "express";
+import bodyParser from "body-parser";
+import bcrypt from "bcrypt";
+import pkg from "pg";
+import mongoose from "mongoose";
+
+const { Pool } = pkg;
+const app = express();
+app.use(bodyParser.json());
+
+// Kết nối PostgreSQL (SQL) cho Users
+const sql = new Pool({
+  user: "postgres",       
+  password: "Vietdeptrai2003",        
+  host: "localhost",
+  port: 5432,
+  database: "Sales"      
+});
+
+// Kết nối MongoDB (NoSQL) cho Messages
+mongoose.connect("mongodb://127.0.0.1:27017/Messenger");
+
+const messageSchema = new mongoose.Schema({
+  sender: String,
+  receiver: String,
+  message: String,
+  timestamp: { type: Date, default: Date.now }
+});
+
+const Message = mongoose.model("Data", messageSchema);
+
+
+// API Endpoints
+
+// 1. Đăng ký user mới (lưu vào PostgreSQL)
+app.post("/register", async (req, res) => {
+  const { username, password } = req.body;
+  const hash = await bcrypt.hash(password, 10);
+  try {
+    const result = await sql.query(
+      "INSERT INTO Users (username, password_hash) VALUES ($1, $2) RETURNING id",
+      [username, hash]
+    );
+    res.json({ success: true, userId: result.rows[0].id });
+  } catch (err) {
+    res.status(400).json({ error: "Username đã tồn tại hoặc lỗi DB" });
+  }
+});
+
+// 2. Gửi tin nhắn (lưu vào MongoDB)
+app.post("/send", async (req, res) => {
+  const { sender, receiver, message } = req.body;
+  const newMsg = new Message({ sender, receiver, message });
+  await newMsg.save();
+  res.json({ success: true, message: "Tin nhắn đã gửi!" });
+});
+
+// 3. Lấy toàn bộ tin nhắn giữa 2 user (MongoDB)
+app.get("/messages/:userA/:userB", async (req, res) => {
+  const { userA, userB } = req.params;
+  const msgs = await Message.find({
+    $or: [
+      { sender: userA, receiver: userB },
+      { sender: userB, receiver: userA }
+    ]
+  }).sort({ timestamp: 1 });
+  res.json(msgs);
+});
+
+// 4. Thống kê user gửi nhiều tin nhắn nhất (MongoDB)
+app.get("/top-sender", async (req, res) => {
+  const result = await Message.aggregate([
+    { $group: { _id: "$sender", total: { $sum: 1 } } },
+    { $sort: { total: -1 } },
+    { $limit: 1 }
+  ]);
+  res.json(result[0] || {});
+});
+
+// Kiem tra kết nối PostgreSQL
+sql.connect()
+  .then(() => console.log("✅ Kết nối PostgreSQL thành công"))
+  .catch(err => console.error("❌ Lỗi PostgreSQL:", err));
+
+// Kiem tra kết nối MongoDB
+mongoose.connection.on("connected", () => {
+  console.log("✅ Kết nối MongoDB thành công");
+});
+mongoose.connection.on("error", (err) => {
+  console.error("❌ Lỗi MongoDB:", err);
+});
+
+// Thong bao POSTMAN
+app.get("/", (req, res) => {
+  res.send("Server đang chạy! Sử dụng Postman để thử các API.");
+});
+
+// Khởi động server
+app.listen(3000, () => {
+  console.log("🚀 Server chạy tại http://localhost:3000");
+});
+
